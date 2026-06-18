@@ -146,15 +146,17 @@ class TestStudentToolsDatetimeComparison:
         ]
         
         with patch('canvas_mcp.tools.student_tools.fetch_all_paginated_results', new_callable=AsyncMock) as mock_fetch, \
-             patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course:
+             patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course, \
+             patch('canvas_mcp.tools.student_tools.make_canvas_request', new_callable=AsyncMock) as mock_request:
             mock_fetch.return_value = mock_events
             mock_course.return_value = "TEST-101"
-            
+            mock_request.return_value = {"submitted_at": None}
+
             get_my_upcoming_assignments = get_student_tool_function('get_my_upcoming_assignments')
             assert get_my_upcoming_assignments is not None
-            
+
             result = await get_my_upcoming_assignments(days=7)
-            
+
             # Should complete without datetime comparison errors
             assert "Assignment 1" in result
             assert "error" not in result.lower()
@@ -198,15 +200,17 @@ class TestStudentToolsDatetimeComparison:
         ]
         
         with patch('canvas_mcp.tools.student_tools.fetch_all_paginated_results', new_callable=AsyncMock) as mock_fetch, \
-             patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course:
+             patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course, \
+             patch('canvas_mcp.tools.student_tools.make_canvas_request', new_callable=AsyncMock) as mock_request:
             mock_fetch.return_value = mock_events
             mock_course.return_value = "TEST-101"
-            
+            mock_request.return_value = {"submitted_at": None}
+
             get_my_upcoming_assignments = get_student_tool_function('get_my_upcoming_assignments')
             assert get_my_upcoming_assignments is not None
-            
+
             result = await get_my_upcoming_assignments(days=7)
-            
+
             # Should complete without datetime comparison errors and sort correctly
             assert "Assignment 2" in result  # Due soonest (2 days)
             assert "error" not in result.lower()
@@ -296,9 +300,11 @@ class TestStudentToolsDatetimeComparison:
         
         for days_value in test_cases:
             with patch('canvas_mcp.tools.student_tools.fetch_all_paginated_results', new_callable=AsyncMock) as mock_fetch, \
-                 patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course:
+                 patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course, \
+                 patch('canvas_mcp.tools.student_tools.make_canvas_request', new_callable=AsyncMock) as mock_request:
                 mock_fetch.return_value = mock_events
                 mock_course.return_value = "TEST-101"
+                mock_request.return_value = {"submitted_at": None}
                 
                 get_my_upcoming_assignments = get_student_tool_function('get_my_upcoming_assignments')
                 assert get_my_upcoming_assignments is not None
@@ -309,6 +315,68 @@ class TestStudentToolsDatetimeComparison:
                 # Should complete without errors
                 assert result is not None
                 assert "error" not in result.lower() or "error fetching" in result.lower()  # Allow API errors but not type errors
+
+
+    @pytest.mark.asyncio
+    async def test_get_my_upcoming_assignments_shows_submitted_status(self):
+        """Test that submitted assignments show '✅ Submitted' status.
+
+        Verifies the fix where submission status is fetched from the
+        /submissions/self endpoint instead of relying on the upcoming_events
+        response (which never includes submission data).
+        """
+        future_date = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        mock_events = [
+            {
+                "type": "assignment",
+                "assignment": {
+                    "id": 1,
+                    "name": "Submitted Assignment",
+                    "due_at": future_date,
+                    "course_id": 101
+                }
+            },
+            {
+                "type": "assignment",
+                "assignment": {
+                    "id": 2,
+                    "name": "Not Submitted Assignment",
+                    "due_at": future_date,
+                    "course_id": 101
+                }
+            }
+        ]
+
+        async def mock_submission_response(method, endpoint):
+            if "assignments/1/submissions/self" in endpoint:
+                return {"submitted_at": "2024-02-15T10:00:00Z"}
+            elif "assignments/2/submissions/self" in endpoint:
+                return {"submitted_at": None}
+            return {}
+
+        with patch('canvas_mcp.tools.student_tools.fetch_all_paginated_results', new_callable=AsyncMock) as mock_fetch, \
+             patch('canvas_mcp.tools.student_tools.get_course_code', new_callable=AsyncMock) as mock_course, \
+             patch('canvas_mcp.tools.student_tools.make_canvas_request', new_callable=AsyncMock) as mock_request:
+            mock_fetch.return_value = mock_events
+            mock_course.return_value = "TEST-101"
+            mock_request.side_effect = mock_submission_response
+
+            get_my_upcoming_assignments = get_student_tool_function('get_my_upcoming_assignments')
+            assert get_my_upcoming_assignments is not None
+
+            result = await get_my_upcoming_assignments(days=7)
+
+            assert "✅ Submitted" in result
+            assert "❌ Not Submitted" in result
+
+            submitted_idx = result.index("Submitted Assignment")
+            not_submitted_idx = result.index("Not Submitted Assignment")
+            submitted_status_idx = result.index("✅ Submitted")
+            not_submitted_status_idx = result.index("❌ Not Submitted")
+            # ✅ should appear after "Submitted Assignment" and before "Not Submitted Assignment"
+            assert submitted_idx < submitted_status_idx < not_submitted_idx
+            assert not_submitted_idx < not_submitted_status_idx
 
 
 if __name__ == "__main__":
